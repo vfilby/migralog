@@ -445,40 +445,103 @@ enum UITestHelpers {
 
     // MARK: - Onboarding
 
-    /// Complete the onboarding flow by tapping through all steps.
-    /// Handles system permission dialogs by accepting them.
-    static func completeOnboarding(in app: XCUIApplication) {
-        // Step 1: Welcome screen -> Continue
+    /// Complete the onboarding flow by tapping through all steps, verifying each
+    /// page actually advanced. Handles system permission dialogs by accepting them.
+    static func completeOnboarding(
+        in app: XCUIApplication,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
         let continueButton = app.buttons["Continue"]
-        waitForHittable(continueButton)
-        continueButton.tap()
-        Thread.sleep(forTimeInterval: animationWait)
 
-        // Step 2: Medical Disclaimer -> Continue
-        waitForHittable(continueButton)
-        continueButton.tap()
-        Thread.sleep(forTimeInterval: animationWait)
+        // Step 1: Welcome screen -> Medical Disclaimer
+        advanceOnboarding(
+            in: app,
+            tapping: continueButton,
+            until: app.staticTexts["Medical Disclaimer"],
+            file: file, line: line
+        )
 
-        // Step 3: Notification Permissions -> Continue
-        waitForHittable(continueButton)
-        continueButton.tap()
-        Thread.sleep(forTimeInterval: animationWait)
+        // Step 2: Medical Disclaimer -> Notification Permissions
+        advanceOnboarding(
+            in: app,
+            tapping: continueButton,
+            until: app.staticTexts["Notification Permissions"],
+            file: file, line: line
+        )
 
-        // Handle system notification permission dialog
-        handleSystemAlert(in: app, buttonLabel: "Allow")
+        // Step 3: Notification Permissions -> Location Services. The step awaits
+        // the notification (and possibly Critical Alerts) dialog before advancing.
+        advanceOnboarding(
+            in: app,
+            tapping: continueButton,
+            until: app.buttons["Finish Setup"],
+            answering: ["Allow", "Allow"],
+            file: file, line: line
+        )
 
-        // Handle possible Critical Alerts dialog
-        handleSystemAlert(in: app, buttonLabel: "Allow")
+        // Step 4: Finish Setup -> Dashboard, answering the location dialog.
+        advanceOnboarding(
+            in: app,
+            tapping: app.buttons["Finish Setup"],
+            until: dashboardTitle(in: app),
+            answering: ["Allow While Using App"],
+            timeout: 15,
+            file: file, line: line
+        )
+    }
 
-        // Step 4: Location Services -> Finish Setup
-        let finishButton = app.buttons["Finish Setup"]
-        if finishButton.waitForExistence(timeout: 3) {
-            finishButton.tap()
-            Thread.sleep(forTimeInterval: animationWait)
-
-            // Handle system location permission dialog
-            handleSystemAlert(in: app, buttonLabel: "Allow While Using App")
+    /// Tap an onboarding button and wait for the next page's `destination` to
+    /// become hittable, retapping if the page didn't advance.
+    ///
+    /// The pager advances by flipping `currentStep` under animation, and on a
+    /// loaded runner a tap can be dropped or land on the outgoing step's
+    /// Continue button as it fades out. The 2026-11-20 nightly (#648) stalled
+    /// on a page this way: the old flow never checked that a step advanced, so
+    /// it skipped the then-optional Finish Setup and only failed 15s later
+    /// waiting for the dashboard. Off-screen pager pages can stay in the
+    /// accessibility tree, so "advanced" means hittable, not merely present.
+    /// Permission alerts raised by the tap are answered before checking, since
+    /// the notification step doesn't advance until its alert is answered.
+    static func advanceOnboarding(
+        in app: XCUIApplication,
+        tapping trigger: XCUIElement,
+        until destination: XCUIElement,
+        answering alertButtons: [String] = [],
+        timeout: TimeInterval = defaultTimeout,
+        maxAttempts: Int = 3,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        for _ in 0..<maxAttempts {
+            if pollHittable(trigger, timeout: defaultTimeout) {
+                trigger.tap()
+                Thread.sleep(forTimeInterval: animationWait)
+            }
+            for label in alertButtons {
+                handleSystemAlert(in: app, buttonLabel: label)
+            }
+            if pollHittable(destination, timeout: timeout) {
+                return
+            }
         }
+        XCTFail(
+            "Onboarding did not reach \(destination) after \(maxAttempts) taps on \(trigger)",
+            file: file,
+            line: line
+        )
+    }
+
+    /// Non-failing form of `waitForHittable`: true once the element is hittable.
+    private static func pollHittable(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists && !element.frame.isEmpty && element.isHittable {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
     }
 
     /// Attempt to handle a system alert by tapping the specified button.
